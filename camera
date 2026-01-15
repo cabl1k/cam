@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Body Tracking & Gesture Recorder</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #1e1e1e;
+            color: #fff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            padding: 20px;
+        }
+
+        h1 { margin-bottom: 10px; }
+
+        .main-container {
+            display: flex;
+            gap: 20px;
+            align-items: flex-start;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+
+        .video-wrapper {
+            position: relative;
+            width: 640px;
+            height: 480px;
+            border: 3px solid #00ffcc;
+            border-radius: 10px;
+            overflow: hidden;
+            background: #000;
+        }
+
+        /* Видео скрыто, но оно нужно для захвата */
+        #input_video {
+            position: absolute;
+            width: 640px;
+            height: 480px;
+            transform: scaleX(-1);
+            /* Если хочешь видеть сырое видео под скелетом, убери opacity */
+            opacity: 0; 
+            z-index: 1;
+        }
+
+        /* Канвас поверх видео */
+        #output_canvas {
+            position: absolute;
+            width: 640px;
+            height: 480px;
+            transform: scaleX(-1);
+            z-index: 2;
+        }
+
+        .controls {
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            background: #2d2d2d;
+            padding: 20px;
+            border-radius: 10px;
+            width: 300px;
+        }
+
+        input[type="text"] {
+            padding: 10px;
+            border-radius: 5px;
+            border: 1px solid #555;
+            background: #333;
+            color: #fff;
+        }
+
+        button {
+            padding: 10px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: 0.3s;
+        }
+
+        .btn-start-cam { background-color: #3498db; color: white; margin-bottom: 10px; }
+        .btn-record { background-color: #e74c3c; color: white; }
+        .btn-record.recording { background-color: #c0392b; animation: pulse 1s infinite; }
+        .btn-save { background-color: #2ecc71; color: white; }
+        .btn-clear { background-color: #f39c12; color: white; }
+
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(231, 76, 60, 0.7); }
+            70% { box-shadow: 0 0 0 10px rgba(231, 76, 60, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(231, 76, 60, 0); }
+        }
+
+        .popup-image-container {
+            width: 300px;
+            height: 300px;
+            border: 2px dashed #555;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #000;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+
+        #popup_img {
+            max-width: 100%;
+            max-height: 100%;
+            display: none;
+        }
+
+        .status { font-size: 0.9em; color: #aaa; }
+        #recordings_list {
+            list-style: none;
+            padding: 0;
+            max-height: 150px;
+            overflow-y: auto;
+        }
+        #recordings_list li {
+            background: #333;
+            margin: 5px 0;
+            padding: 5px;
+            border-radius: 4px;
+            font-size: 0.8em;
+            display: flex;
+            justify-content: space-between;
+        }
+    </style>
+
+    <!-- Библиотеки MediaPipe -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic/holistic.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <h1>🔮 Cyber Mirror & Motion Recorder</h1>
+    <button id="btn_force_start" class="btn-start-cam" style="width: 200px;">🎥 ВКЛЮЧИТЬ КАМЕРУ</button>
+
+    <div class="main-container">
+        <!-- Область видео -->
+        <div class="video-wrapper">
+            <video id="input_video" autoplay playsinline muted></video>
+            <canvas id="output_canvas" width="640" height="480"></canvas>
+        </div>
+
+        <!-- Настройки реакции -->
+        <div class="controls">
+            <h3>Реакция (Лайк)</h3>
+            <input type="text" id="image_url" placeholder="Вставь ссылку на картинку" value="https://i.imgur.com/Vi54n1I.png">
+            <button class="btn-save" id="btn_save_url">Сохранить ссылку</button>
+            
+            <div class="popup-image-container">
+                <p id="placeholder_text">Покажи 👍 в камеру</p>
+                <img id="popup_img" src="" alt="Reaction">
+            </div>
+        </div>
+
+        <!-- Запись -->
+        <div class="controls">
+            <h3>Запись движений</h3>
+            <button id="btn_record" class="btn-record">🔴 Начать запись</button>
+            <p class="status" id="record_status">Ожидание...</p>
+            
+            <h4>Архив записей:</h4>
+            <ul id="recordings_list"></ul>
+            <button class="btn-clear" onclick="localStorage.removeItem('user_moves'); loadRecordings();">🗑 Очистить все</button>
+        </div>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const popupImg = document.getElementById('popup_img');
+        const placeholderText = document.getElementById('placeholder_text');
+        const urlInput = document.getElementById('image_url');
+        const btnForceStart = document.getElementById('btn_force_start');
+
+        // --- 1. Работа с LocalStorage ---
+        const savedUrl = localStorage.getItem('custom_reaction_url');
+        if (savedUrl) {
+            urlInput.value = savedUrl;
+            popupImg.src = savedUrl;
+        }
+
+        document.getElementById('btn_save_url').addEventListener('click', () => {
+            if(urlInput.value) {
+                localStorage.setItem('custom_reaction_url', urlInput.value);
+                popupImg.src = urlInput.value;
+                alert('Ссылка сохранена!');
+            }
+        });
+
+        // --- 2. Логика записи ---
+        let isRecording = false;
+        let currentRecording = [];
+        const btnRecord = document.getElementById('btn_record');
+        const statusText = document.getElementById('record_status');
+
+        btnRecord.addEventListener('click', () => {
+            if (!isRecording) {
+                isRecording = true;
+                currentRecording = [];
+                btnRecord.textContent = '⏹ Стоп и Сохранить';
+                btnRecord.classList.add('recording');
+                statusText.textContent = 'Идет запись...';
+            } else {
+                isRecording = false;
+                btnRecord.textContent = '🔴 Начать запись';
+                btnRecord.classList.remove('recording');
+                statusText.textContent = `Сохранено ${currentRecording.length} кадров.`;
+                saveRecordingToDB(currentRecording);
+            }
+        });
+
+        function saveRecordingToDB(data) {
+            if (data.length === 0) return;
+            const date = new Date().toLocaleTimeString();
+            let allRecs = JSON.parse(localStorage.getItem('user_moves') || '[]');
+            allRecs.push({ date: date, frames: data.length });
+            localStorage.setItem('user_moves', JSON.stringify(allRecs));
+            loadRecordings();
+        }
+
+        function loadRecordings() {
+            const list = document.getElementById('recordings_list');
+            list.innerHTML = '';
+            const allRecs = JSON.parse(localStorage.getItem('user_moves') || '[]');
+            allRecs.forEach((rec, idx) => {
+                const li = document.createElement('li');
+                li.textContent = `#${idx+1} [${rec.date}] - ${rec.frames} фреймов`;
+                list.appendChild(li);
+            });
+        }
+        loadRecordings();
+
+        // --- 3. Инициализация AI (MediaPipe) ---
+        function onResults(results) {
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            // Рисуем скелет
+            // Тело
+            drawConnectors(canvasCtx, results.poseLandmarks, POSE_CONNECTIONS, {color: '#00FF00', lineWidth: 2});
+            drawLandmarks(canvasCtx, results.poseLandmarks, {color: '#FF0000', lineWidth: 1, radius: 3});
+            // Руки
+            drawConnectors(canvasCtx, results.leftHandLandmarks, HAND_CONNECTIONS, {color: '#CC0000', lineWidth: 2});
+            drawLandmarks(canvasCtx, results.leftHandLandmarks, {color: '#00FF00', lineWidth: 1});
+            drawConnectors(canvasCtx, results.rightHandLandmarks, HAND_CONNECTIONS, {color: '#00CC00', lineWidth: 2});
+            drawLandmarks(canvasCtx, results.rightHandLandmarks, {color: '#FF0000', lineWidth: 1});
+
+            canvasCtx.restore();
+
+            // Логика "Лайка"
+            let gesture = false;
+            if (results.rightHandLandmarks && isThumbsUp(results.rightHandLandmarks)) gesture = true;
+            if (results.leftHandLandmarks && isThumbsUp(results.leftHandLandmarks)) gesture = true;
+
+            if (gesture) {
+                popupImg.src = urlInput.value || "https://i.imgur.com/Vi54n1I.png";
+                popupImg.style.display = 'block';
+                placeholderText.style.display = 'none';
+            } else {
+                popupImg.style.display = 'none';
+                placeholderText.style.display = 'block';
+            }
+
+            if (isRecording) {
+                currentRecording.push({
+                    p: results.poseLandmarks,
+                    l: results.leftHandLandmarks,
+                    r: results.rightHandLandmarks
+                });
+            }
+        }
+
+        function isThumbsUp(lm) {
+            if(!lm) return false;
+            // Простая проверка: большой палец (4) выше сустава (3), остальные пальцы согнуты
+            const thumbUp = lm[4].y < lm[3].y;
+            const indexDown = lm[8].y > lm[6].y;
+            const middleDown = lm[12].y > lm[10].y;
+            return thumbUp && indexDown && middleDown;
+        }
+
+        const holistic = new Holistic({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/holistic/${file}`});
+        holistic.setOptions({
+            modelComplexity: 1,
+            smoothLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        holistic.onResults(onResults);
+
+        // --- 4. ПРЯМОЙ ЗАПУСК КАМЕРЫ (Native API) ---
+        
+        async function startCamera() {
+            try {
+                // Запрашиваем доступ напрямую
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: 640, height: 480 }
+                });
+                
+                videoElement.srcObject = stream;
+                
+                // Когда видео прогрузилось, начинаем отправлять кадры в AI
+                videoElement.onloadedmetadata = () => {
+                    videoElement.play();
+                    btnForceStart.style.display = "none"; // Скрываем кнопку если всё ок
+                    processVideo();
+                };
+
+            } catch (error) {
+                console.error("Ошибка камеры:", error);
+                alert("⚠️ Не удалось получить доступ к камере!\n\n1. Проверь, что сайт открыт через localhost или https.\n2. Разреши доступ в браузере.\n3. Ошибка: " + error.name);
+            }
+        }
+
+        // Цикл отправки кадров в MediaPipe
+        async function processVideo() {
+            if (!videoElement.paused && !videoElement.ended) {
+                await holistic.send({image: videoElement});
+            }
+            requestAnimationFrame(processVideo);
+        }
+
+        // Кнопка для старта (некоторые браузеры требуют нажатия кнопки для запуска звука/видео)
+        btnForceStart.addEventListener('click', startCamera);
+
+        // Пробуем запустить автоматически при загрузке
+        startCamera();
+
+    </script>
+</body>
+</html>
